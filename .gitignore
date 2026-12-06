@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+build/
+*.xcodeproj
+.DS_Store
+
+trackpad_research_report.md
+v1_implementation_plan.md

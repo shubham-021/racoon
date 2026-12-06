@@ -1,0 +1,264 @@
+import Foundation
+import os
+
+public struct HUDUpdate: Sendable, Equatable {
+    public let edge: EdgeSide
+    public let action: SliderAction
+    public let level: Double?
+    public let isVisible: Bool
+
+    public init(edge: EdgeSide, action: SliderAction, level: Double?, isVisible: Bool) {
+        self.edge = edge
+        self.action = action
+        self.level = level
+        self.isVisible = isVisible
+    }
+}
+
+public struct VisualizerSnapshot: Sendable, Equatable {
+    public let touches: [TouchSample]
+    public let visualState: EngineVisualState
+    public let activeEdge: EdgeSide?
+
+    public init(touches: [TouchSample], visualState: EngineVisualState, activeEdge: EdgeSide?) {
+        self.touches = touches
+        self.visualState = visualState
+        self.activeEdge = activeEdge
+    }
+}
+
+public struct CoordinatorStartResult: Sendable {
+    public let multitouchStarted: Bool
+    public let eventTapStarted: Bool
+}
+
+public final class SliderCoordinator: @unchecked Sendable {
+    private struct EngineState {
+        var config: AppConfiguration
+        var stateMachine = EdgeSliderStateMachine()
+        var quantizer = DetentQuantizer()
+        var activeLevel: Double?
+        var scrollDetentAccumulator: Double = 0
+        var isStarted = false
+        var publishVisualizer = false
+    }
+
+    private let lock: OSAllocatedUnfairLock<EngineState>
+    private let multitouch = MultitouchBridge()
+    private let haptics = HapticEngine()
+    private lazy var cursorFreezer = CursorFreezer { [weak self] in
+        self?.handlePanicUnlock()
+    }
+
+    private let volumeController = AudioVolumeController()
+    private let displayController = DisplayBrightnessController()
+    private let keyboardController = KeyboardBrightnessController()
+    private let nightShiftController = NightShiftController()
+    private let scrollZoomController = ScrollZoomController()
+
+    private let onHUDUpdate: @Sendable (HUDUpdate) -> Void
+    private let onVisualizerUpdate: @Sendable (VisualizerSnapshot) -> Void
+
+    public init(
+        configuration: AppConfiguration,
+        onHUDUpdate: @escaping @Sendable (HUDUpdate) -> Void,
+        onVisualizerUpdate: @escaping @Sendable (VisualizerSnapshot) -> Void
+    ) {
+        self.lock = OSAllocatedUnfairLock(initialState: EngineState(config: configuration))
+        self.onHUDUpdate = onHUDUpdate
+        self.onVisualizerUpdate = onVisualizerUpdate
+    }
+
+    deinit {
+        stop()
+    }
+
+    @discardableResult
+    public func start() -> CoordinatorStartResult {
+        let alreadyStarted = lock.withLock { $0.isStarted }
+        if alreadyStarted {
+            return CoordinatorStartResult(multitouchStarted: true, eventTapStarted: true)
+        }
+
+        let mtOK = multitouch.start { [weak self] deviceID, samples in
+            self?.handleTouchFrame(deviceID: deviceID, samples: samples)
+        }
+        let tapOK = cursorFreezer.start()
+
+        lock.withLock { $0.isStarted = mtOK }
+        return CoordinatorStartResult(multitouchStarted: mtOK, eventTapStarted: tapOK)
+    }
+
+    public func stop() {
+        lock.withLock {
+            $0.isStarted = false
+            _ = $0.stateMachine.reset()
+        }
+        cursorFreezer.stop()
+        multitouch.stop()
+    }
+
+    public func updateConfiguration(_ config: AppConfiguration) {
+        lock.withLock { $0.config = config }
+    }
+
+    public func setVisualizerActive(_ active: Bool) {
+        lock.withLock { $0.publishVisualizer = active }
+    }
+
+    public func retryEventTapIfNeeded() -> Bool {
+        cursorFreezer.start()
+    }
+
+    private func handlePanicUnlock() {
+        let resetOutput = lock.withLock { state -> EdgeFrameOutput in
+            state.activeLevel = nil
+            state.scrollDetentAccumulator = 0
+            return state.stateMachine.reset()
+        }
+        onVisualizerUpdate(VisualizerSnapshot(touches: [], visualState: resetOutput.visualState, activeEdge: nil))
+    }
+
+    private func handleTouchFrame(deviceID: UInt64, samples: [TouchSample]) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let lastKey = cursorFreezer.lastKeyEventTime
+        let precision = cursorFreezer.isPrecisionModifierActive
+
+        let (output, shouldPublishVis) = lock.withLock { state -> (EdgeFrameOutput, Bool) in
+            let out = state.stateMachine.process(
+                touches: samples,
+                config: state.config,
+                now: now,
+                lastKeyEventTime: lastKey,
+                isPrecisionModifierActive: precision
+            )
+            return (out, state.publishVisualizer)
+        }
+
+        cursorFreezer.setFrozen(output.shouldFreezeCursor, now: now)
+        if output.shouldFreezeCursor {
+            cursorFreezer.refreshActiveTouch(now: now)
+        }
+
+        for event in output.events {
+            processSliderEvent(event, deviceID: deviceID)
+        }
+
+        if shouldPublishVis {
+            onVisualizerUpdate(
+                VisualizerSnapshot(
+                    touches: samples.filter { $0.phase.isActiveContact },
+                    visualState: output.visualState,
+                    activeEdge: output.activeEdge
+                )
+            )
+        }
+    }
+
+    private func processSliderEvent(_ event: EdgeSliderEvent, deviceID: UInt64) {
+        switch event {
+        case let .engaged(edge, action):
+            let current = readCurrentLevel(for: action)
+            lock.withLock { state in
+                state.activeLevel = current
+                state.scrollDetentAccumulator = 0
+                state.quantizer.reset(initialLevel: current, steps: action.detentStepCount)
+            }
+            if action == .zoom {
+                scrollZoomController.resetZoomAccumulator()
+            }
+            if shouldShowHUD(), action != .none {
+                onHUDUpdate(HUDUpdate(edge: edge, action: action, level: current, isVisible: true))
+            }
+
+        case let .delta(edge, action, normalizedDelta, hapticsEnabled):
+            switch action {
+            case .none:
+                break
+            case .keyboardBrightness, .displayBrightness, .systemVolume, .nightShift:
+                let (newLevel, hapticEvent): (Double, DetentQuantizer.Event?) = lock.withLock { state in
+                    let base = state.activeLevel ?? readCurrentLevel(for: action) ?? 0.5
+                    let updated = min(max(base + normalizedDelta, 0.0), 1.0)
+                    state.activeLevel = updated
+                    let haptic = hapticsEnabled ? state.quantizer.update(level: updated, steps: action.detentStepCount) : nil
+                    return (updated, haptic)
+                }
+
+                writeLevel(Float(newLevel), for: action)
+                if let hapticEvent {
+                    haptics.play(hapticEvent == .endStop ? .endStop : .tick, deviceID: deviceID)
+                }
+                if shouldShowHUD() {
+                    onHUDUpdate(HUDUpdate(edge: edge, action: action, level: newLevel, isVisible: true))
+                }
+
+            case .smoothScroll:
+                scrollZoomController.applyScrollDelta(normalizedDelta, vertical: edge.isVertical)
+                if hapticsEnabled {
+                    let shouldTick = lock.withLock { state -> Bool in
+                        state.scrollDetentAccumulator += abs(normalizedDelta)
+                        if state.scrollDetentAccumulator >= 0.045 {
+                            state.scrollDetentAccumulator = 0
+                            return true
+                        }
+                        return false
+                    }
+                    if shouldTick {
+                        haptics.play(.tick, deviceID: deviceID)
+                    }
+                }
+
+            case .zoom:
+                let stepped = scrollZoomController.applyZoomDelta(normalizedDelta)
+                if stepped && hapticsEnabled {
+                    haptics.play(.tick, deviceID: deviceID)
+                }
+            }
+
+        case let .released(edge, action):
+            let finalLevel = lock.withLock { state -> Double? in
+                let val = state.activeLevel
+                state.activeLevel = nil
+                state.scrollDetentAccumulator = 0
+                return val
+            }
+            if shouldShowHUD(), action != .none {
+                onHUDUpdate(HUDUpdate(edge: edge, action: action, level: finalLevel, isVisible: false))
+            }
+        }
+    }
+
+    private func shouldShowHUD() -> Bool {
+        lock.withLock { $0.config.hudEnabled }
+    }
+
+    private func readCurrentLevel(for action: SliderAction) -> Double? {
+        switch action {
+        case .systemVolume:
+            volumeController.currentLevel.map(Double.init)
+        case .displayBrightness:
+            displayController.currentLevel.map(Double.init)
+        case .keyboardBrightness:
+            keyboardController.currentLevel.map(Double.init)
+        case .nightShift:
+            nightShiftController.currentLevel.map(Double.init)
+        case .none, .smoothScroll, .zoom:
+            nil
+        }
+    }
+
+    private func writeLevel(_ level: Float, for action: SliderAction) {
+        switch action {
+        case .systemVolume:
+            volumeController.setLevel(level)
+        case .displayBrightness:
+            displayController.setLevel(level)
+        case .keyboardBrightness:
+            keyboardController.setLevel(level)
+        case .nightShift:
+            nightShiftController.setLevel(level)
+        case .none, .smoothScroll, .zoom:
+            break
+        }
+    }
+}
