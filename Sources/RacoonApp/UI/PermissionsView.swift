@@ -4,13 +4,19 @@ import SwiftUI
 struct PermissionsView: View {
     let appController: AppController
 
+    @State private var promptedInputMonitoringSettings = false
+
+    private var needsPolling: Bool {
+        !appController.permissions.allGranted || !appController.multitouchStarted || !appController.eventTapStarted
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Required macOS Permissions")
                         .font(.headline)
-                    Text("Racoon needs Input Monitoring to read trackpad edges and Accessibility to freeze the cursor while sliding.")
+                    Text("macOS requires toggling both permissions in System Settings (apps cannot auto-approve themselves). Updates are detected automatically.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -25,9 +31,11 @@ struct PermissionsView: View {
                 subtitle: "Reads raw built-in MacBook trackpad touch coordinates.",
                 granted: appController.permissions.inputMonitoringGranted && appController.multitouchStarted,
                 requestAction: {
+                    promptedInputMonitoringSettings = true
                     PermissionsManager.requestInputMonitoring()
                 },
                 openSettingsAction: {
+                    promptedInputMonitoringSettings = true
                     PermissionsManager.openInputMonitoringSettings()
                 }
             )
@@ -43,9 +51,33 @@ struct PermissionsView: View {
                     PermissionsManager.openAccessibilitySettings()
                 }
             )
+
+            if !appController.permissions.inputMonitoringGranted &&
+                promptedInputMonitoringSettings &&
+                Bundle.main.bundleURL.pathExtension == "app" {
+                HStack(spacing: 12) {
+                    Text("Already enabled Input Monitoring in System Settings? macOS often requires restarting the app for it to take effect (or toggling an older ad-hoc entry off and on).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Relaunch Racoon") {
+                        appController.relaunchApp()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding(.top, 2)
+            }
         }
         .padding()
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .task(id: needsPolling) {
+            guard needsPolling else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { break }
+                appController.refreshPermissions()
+            }
+        }
     }
 
     private func permissionRow(

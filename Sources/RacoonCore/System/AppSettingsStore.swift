@@ -46,7 +46,7 @@ public final class AppSettingsStore {
         configuration = AppConfiguration()
     }
 
-    private func save() {
+    public func save() {
         if let data = try? JSONEncoder().encode(configuration) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
         }

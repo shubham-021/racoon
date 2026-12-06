@@ -2,23 +2,62 @@ import AppKit
 import RacoonCore
 import SwiftUI
 
+@MainActor
+final class RacoonAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let controller = AppController.shared
+        if !controller.permissions.allGranted || !controller.multitouchStarted || !controller.eventTapStarted {
+            controller.openSettings()
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        AppController.shared.openSettings()
+        return true
+    }
+}
+
 @main
 struct RacoonApp: App {
-    @State private var appController = AppController()
-    @Environment(\.openWindow) private var openWindow
+    @NSApplicationDelegateAdaptor(RacoonAppDelegate.self) private var appDelegate
+    @State private var appController = AppController.shared
+
+    private static let activeMenuBarImage: NSImage? = makeMenuBarNSImage(alpha: 1.0)
+    private static let pausedMenuBarImage: NSImage? = makeMenuBarNSImage(alpha: 0.45)
 
     var body: some Scene {
         MenuBarExtra {
             menuContent
         } label: {
-            Image(systemName: appController.settings.configuration.isGloballyEnabled ? "hand.draw.fill" : "hand.draw")
+            menuBarIcon
         }
         .menuBarExtraStyle(.menu)
+    }
 
-        Window("Racoon Settings", id: "settings") {
-            SettingsView(settings: appController.settings, appController: appController)
+    @ViewBuilder
+    private var menuBarIcon: some View {
+        let enabled = appController.settings.configuration.isGloballyEnabled
+        if let nsImage = enabled ? Self.activeMenuBarImage : Self.pausedMenuBarImage {
+            Image(nsImage: nsImage)
+                .renderingMode(.original)
+        } else {
+            Image(systemName: enabled ? "hand.draw.fill" : "hand.draw")
         }
-        .windowResizability(.contentSize)
+    }
+
+    private static func makeMenuBarNSImage(alpha: CGFloat) -> NSImage? {
+        guard let source = AppResources.image(named: "MenuBarIcon") else { return nil }
+        let targetSize = NSSize(width: 18, height: 18)
+        let image = NSImage(size: targetSize, flipped: false) { rect in
+            source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: alpha)
+            return true
+        }
+        image.isTemplate = false
+        return image
     }
 
     @ViewBuilder
@@ -28,7 +67,7 @@ struct RacoonApp: App {
 
         if !appController.permissions.allGranted || !appController.multitouchStarted || !appController.eventTapStarted {
             Button("Finish Permissions Setup...") {
-                openSettingsWindow()
+                appController.openSettings()
             }
         }
 
@@ -50,7 +89,7 @@ struct RacoonApp: App {
         Divider()
 
         Button("Settings & Trackpad Visualizer...") {
-            openSettingsWindow()
+            appController.openSettings()
         }
         .keyboardShortcut(",", modifiers: .command)
 
@@ -65,10 +104,5 @@ struct RacoonApp: App {
             return "Racoon: Permissions Required"
         }
         return appController.settings.configuration.isGloballyEnabled ? "Racoon: Active" : "Racoon: Paused"
-    }
-
-    private func openSettingsWindow() {
-        NSApp.activate(ignoringOtherApps: true)
-        openWindow(id: "settings")
     }
 }

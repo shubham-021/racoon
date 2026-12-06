@@ -45,6 +45,10 @@ public final class CursorFreezer: @unchecked Sendable {
         state.withLock { $0.isFrozen }
     }
 
+    public var isRunning: Bool {
+        state.withLock { $0.isRunning }
+    }
+
     public func start() -> Bool {
         let alreadyRunning = state.withLock { $0.isRunning }
         if alreadyRunning { return true }

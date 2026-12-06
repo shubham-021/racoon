@@ -4,6 +4,7 @@ import SwiftUI
 struct SettingsView: View {
     @Bindable var settings: AppSettingsStore
     let appController: AppController
+    let onSaveAndDone: () -> Void
 
     @State private var selectedEdge: EdgeSide = .right
     @State private var selectedTab: SettingsTab = .edges
@@ -19,13 +20,26 @@ struct SettingsView: View {
                 PermissionsView(appController: appController)
             }
 
-            Picker("", selection: $selectedTab) {
-                ForEach(SettingsTab.allCases, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
+            HStack(spacing: 12) {
+                if let icon = AppResources.image(named: "AppIcon") {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .frame(width: 28, height: 28)
                 }
+
+                Text("Racoon")
+                    .font(.headline)
+
+                Spacer()
+
+                Picker("", selection: $selectedTab) {
+                    ForEach(SettingsTab.allCases, id: \.self) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 300)
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 320)
 
             switch selectedTab {
             case .edges:
@@ -33,9 +47,25 @@ struct SettingsView: View {
             case .general:
                 generalTab
             }
+
+            Divider()
+
+            HStack {
+                Button("Reset Defaults") {
+                    settings.resetDefaults()
+                }
+
+                Spacer()
+
+                Button("Save & Done") {
+                    onSaveAndDone()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
         }
         .padding(20)
-        .frame(minWidth: 680, minHeight: 600)
+        .frame(minWidth: 680, minHeight: 640)
         .onAppear {
             appController.setVisualizerActive(true)
             appController.refreshPermissions()

@@ -39,7 +39,7 @@ public final class SliderCoordinator: @unchecked Sendable {
         var quantizer = DetentQuantizer()
         var activeLevel: Double?
         var scrollDetentAccumulator: Double = 0
-        var isStarted = false
+        var isMultitouchStarted = false
         var publishVisualizer = false
     }
 
@@ -74,24 +74,37 @@ public final class SliderCoordinator: @unchecked Sendable {
     }
 
     @discardableResult
-    public func start() -> CoordinatorStartResult {
-        let alreadyStarted = lock.withLock { $0.isStarted }
-        if alreadyStarted {
-            return CoordinatorStartResult(multitouchStarted: true, eventTapStarted: true)
+    public func start(startMultitouch: Bool = true, startEventTap: Bool = true) -> CoordinatorStartResult {
+        let mtAlreadyRunning = lock.withLock { $0.isMultitouchStarted }
+        let mtOK: Bool
+        if mtAlreadyRunning {
+            mtOK = true
+        } else if startMultitouch {
+            mtOK = multitouch.start { [weak self] deviceID, samples in
+                self?.handleTouchFrame(deviceID: deviceID, samples: samples)
+            }
+            lock.withLock { $0.isMultitouchStarted = mtOK }
+        } else {
+            mtOK = false
         }
 
+        let tapOK = startEventTap ? cursorFreezer.start() : cursorFreezer.isRunning
+        return CoordinatorStartResult(multitouchStarted: mtOK, eventTapStarted: tapOK)
+    }
+
+    @discardableResult
+    public func restartMultitouch() -> Bool {
+        multitouch.stop()
         let mtOK = multitouch.start { [weak self] deviceID, samples in
             self?.handleTouchFrame(deviceID: deviceID, samples: samples)
         }
-        let tapOK = cursorFreezer.start()
-
-        lock.withLock { $0.isStarted = mtOK }
-        return CoordinatorStartResult(multitouchStarted: mtOK, eventTapStarted: tapOK)
+        lock.withLock { $0.isMultitouchStarted = mtOK }
+        return mtOK
     }
 
     public func stop() {
         lock.withLock {
-            $0.isStarted = false
+            $0.isMultitouchStarted = false
             _ = $0.stateMachine.reset()
         }
         cursorFreezer.stop()

@@ -24,7 +24,10 @@ let package = Package(
         .executableTarget(
             name: "RacoonApp",
             dependencies: ["RacoonCore"],
-            path: "Sources/RacoonApp"
+            path: "Sources/RacoonApp",
+            resources: [
+                .process("Resources")
+            ]
         ),
         .testTarget(
             name: "RacoonCoreTests",

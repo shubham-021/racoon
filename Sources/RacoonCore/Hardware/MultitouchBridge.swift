@@ -13,8 +13,12 @@ public final class MultitouchBridge: @unchecked Sendable {
     private typealias MTDeviceStartFn = @convention(c) (UnsafeMutableRawPointer, Int32) -> Int32
     private typealias MTDeviceStopFn = @convention(c) (UnsafeMutableRawPointer) -> Int32
 
-    private static let sharedHandler = OSAllocatedUnfairLock<FrameHandler?>(initialState: nil)
-    private static let sharedDeviceID = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    private struct SharedState: Sendable {
+        var handler: FrameHandler?
+        var deviceID: UInt64 = 0
+    }
+
+    private static let sharedState = OSAllocatedUnfairLock(initialState: SharedState())
 
     private var frameworkHandle: UnsafeMutableRawPointer?
     private var device: UnsafeMutableRawPointer?
@@ -35,7 +39,7 @@ public final class MultitouchBridge: @unchecked Sendable {
     }
 
     public var currentDeviceID: UInt64 {
-        Self.sharedDeviceID.withLock { $0 }
+        Self.sharedState.withLock { $0.deviceID }
     }
 
     @discardableResult
@@ -76,8 +80,10 @@ public final class MultitouchBridge: @unchecked Sendable {
         }
 
         let resolvedDeviceID = deviceID
-        Self.sharedDeviceID.withLock { $0 = resolvedDeviceID }
-        Self.sharedHandler.withLock { $0 = handler }
+        Self.sharedState.withLock {
+            $0.deviceID = resolvedDeviceID
+            $0.handler = handler
+        }
 
         self.device = mtDevice
         self.fnRegisterCallback = fnRegister
@@ -88,7 +94,9 @@ public final class MultitouchBridge: @unchecked Sendable {
         fnRegister(mtDevice, Self.contactFrameTrampoline)
         let status = fnStart(mtDevice, 0)
         guard status == 0 else {
-            Self.sharedHandler.withLock { $0 = nil }
+            fnUnregister?(mtDevice, Self.contactFrameTrampoline)
+            Self.sharedState.withLock { $0.handler = nil }
+            self.device = nil
             return false
         }
 
@@ -100,14 +108,30 @@ public final class MultitouchBridge: @unchecked Sendable {
         guard isRunning, let device else { return }
         fnUnregisterCallback?(device, Self.contactFrameTrampoline)
         _ = fnStop?(device)
-        Self.sharedHandler.withLock { $0 = nil }
+        Self.sharedState.withLock { $0.handler = nil }
         self.device = nil
         isRunning = false
     }
 
+    static func setHandlerForTesting(_ handler: FrameHandler?, deviceID: UInt64 = 0) {
+        sharedState.withLock {
+            $0.deviceID = deviceID
+            $0.handler = handler
+        }
+    }
+
+    static func invokeContactFrameTrampolineForTesting(
+        touchesPtr: UnsafePointer<MTTouch>? = nil,
+        count: Int32 = 0,
+        timestamp: Double = 0
+    ) {
+        _ = contactFrameTrampoline(nil, touchesPtr, count, timestamp, 0)
+    }
+
     private static let contactFrameTrampoline: MTContactFrameCallbackFn = { _, touchesPtr, count, timestamp, _ in
-        let handler = sharedHandler.withLock { $0 }
-        guard let handler else { return 0 }
+        // Read via struct wrapper to avoid Swift inout closure-reabstraction writeback on each frame.
+        let snapshot = sharedState.withLock { $0 }
+        guard let handler = snapshot.handler else { return 0 }
 
         var samples: [TouchSample] = []
         if count > 0, let touchesPtr {
@@ -130,8 +154,7 @@ public final class MultitouchBridge: @unchecked Sendable {
             }
         }
 
-        let devID = sharedDeviceID.withLock { $0 }
-        handler(devID, samples)
+        handler(snapshot.deviceID, samples)
         return 0
     }
 }

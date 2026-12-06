@@ -38,7 +38,12 @@ Because Racoon reads raw trackpad touch coordinates and locks the pointer during
 - **Input Monitoring**
 - **Accessibility**
 
-When rebuilding locally with ad-hoc signing, macOS may invalidate TCC code-hash trust. Reset stale entries with:
+When rebuilding locally with ad-hoc signing (`-`), macOS pins TCC permissions to the exact binary `cdhash`, so every rebuild invalidates trust even at the same bundle ID and path. To keep permissions across builds:
+
+1. Open **Keychain Access -> Certificate Assistant -> Create a Certificate...**, name it `Racoon Dev`, set **Identity Type** to *Self Signed Root* and **Certificate Type** to *Code Signing* (and set Code Signing trust to *Always Trust*), or use an Apple Development certificate.
+2. Re-run `./scripts/build-app.sh` (it automatically detects `Racoon Dev`, `Apple Development`, or `CODESIGN_IDENTITY`).
+
+If switching from ad-hoc builds or clearing stale entries, reset TCC caches with:
 
 ```bash
 ./scripts/dev-reset-tcc.sh

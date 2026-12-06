@@ -1,4 +1,6 @@
 import CMultitouchShim
+import Darwin
+import os
 import Testing
 @testable import RacoonCore
 
@@ -231,5 +233,45 @@ struct EdgeSliderStateMachineTests {
         for level in [audio, display, keyboard, nightShift].compactMap({ $0 }) {
             #expect(level >= 0 && level <= 1)
         }
+    }
+
+    @Test("MultitouchBridge trampoline does not nest thunks or grow stack across many frames")
+    func multitouchBridgeConstantStackDepth() {
+        defer {
+            MultitouchBridge.setHandlerForTesting(nil, deviceID: 0)
+        }
+
+        let depths = OSAllocatedUnfairLock(initialState: [Int]())
+        MultitouchBridge.setHandlerForTesting({ deviceID, _ in
+            #expect(deviceID == 0x1234)
+            var frames = [UnsafeMutableRawPointer?](repeating: nil, count: 128)
+            let depth = Int(backtrace(&frames, 128))
+            depths.withLock { $0.append(depth) }
+        }, deviceID: 0x1234)
+
+        for _ in 0..<8_000 {
+            MultitouchBridge.invokeContactFrameTrampolineForTesting()
+        }
+
+        let recorded = depths.withLock { $0 }
+        #expect(recorded.count == 8_000)
+        #expect(recorded.first == recorded.last)
+    }
+
+    @Test("SliderCoordinator honors disabled start flags without reporting false-positive started state")
+    func sliderCoordinatorPermissionGatedStart() {
+        let coordinator = SliderCoordinator(
+            configuration: AppConfiguration(),
+            onHUDUpdate: { _ in },
+            onVisualizerUpdate: { _ in }
+        )
+
+        let first = coordinator.start(startMultitouch: false, startEventTap: false)
+        #expect(first.multitouchStarted == false)
+        #expect(first.eventTapStarted == false)
+
+        let second = coordinator.start(startMultitouch: false, startEventTap: false)
+        #expect(second.multitouchStarted == false)
+        #expect(second.eventTapStarted == false)
     }
 }
