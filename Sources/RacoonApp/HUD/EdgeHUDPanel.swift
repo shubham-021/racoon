@@ -57,6 +57,23 @@ final class EdgeHUDManager {
         panel.orderFrontRegardless()
     }
 
+    func showCorner(_ update: CornerHUDUpdate) {
+        dismissTask?.cancel()
+
+        let panel = ensurePanel()
+        let size = NSSize(width: 224, height: 48)
+        panel.contentView = NSHostingView(rootView: CornerHUDView(update: update))
+        panel.setFrame(frame(for: update.corner, size: size), display: true)
+        panel.alphaValue = 1
+        panel.orderFrontRegardless()
+
+        dismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled else { return }
+            self?.hide()
+        }
+    }
+
     func hide() {
         panel?.orderOut(nil)
     }
@@ -94,6 +111,25 @@ final class EdgeHUDManager {
                 x: screenFrame.midX - size.width / 2,
                 y: screenFrame.minY + inset
             )
+        }
+
+        return NSRect(origin: origin, size: size)
+    }
+
+    private func frame(for corner: TrackpadCorner, size: NSSize) -> NSRect {
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let inset: CGFloat = 18
+
+        let origin: NSPoint
+        switch corner {
+        case .topLeft:
+            origin = NSPoint(x: screenFrame.minX + inset, y: screenFrame.maxY - size.height - inset)
+        case .topRight:
+            origin = NSPoint(x: screenFrame.maxX - size.width - inset, y: screenFrame.maxY - size.height - inset)
+        case .bottomLeft:
+            origin = NSPoint(x: screenFrame.minX + inset, y: screenFrame.minY + inset)
+        case .bottomRight:
+            origin = NSPoint(x: screenFrame.maxX - size.width - inset, y: screenFrame.minY + inset)
         }
 
         return NSRect(origin: origin, size: size)

@@ -94,3 +94,35 @@ struct EdgeHUDView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
+
+struct CornerHUDView: View {
+    let update: CornerHUDUpdate
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: update.symbolName)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.primary)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(update.corner.displayName)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(update.title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(.white.opacity(0.22), lineWidth: 1)
+        )
+    }
+}

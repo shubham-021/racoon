@@ -15,6 +15,9 @@ public final class CursorFreezer: @unchecked Sendable {
         var anchorLocation: CGPoint?
         var lastKeyDownTimestamp: TimeInterval?
         var isPrecisionModifierActive = false
+        var armedCorner: TrackpadCorner?
+        var swallowedMouseUpRawValue: UInt32?
+        var swallowedMouseUpTimestamp: TimeInterval = 0
         var eventTap: SendableBox<CFMachPort>?
         var runLoop: SendableBox<CFRunLoop>?
         var isRunning = false
@@ -24,9 +27,14 @@ public final class CursorFreezer: @unchecked Sendable {
     private var tapThread: Thread?
     private var watchdogTimer: DispatchSourceTimer?
     private let onPanicUnlock: (@Sendable () -> Void)?
+    private let onCornerTriggered: (@Sendable (TrackpadCorner) -> Void)?
 
-    public init(onPanicUnlock: (@Sendable () -> Void)? = nil) {
+    public init(
+        onPanicUnlock: (@Sendable () -> Void)? = nil,
+        onCornerTriggered: (@Sendable (TrackpadCorner) -> Void)? = nil
+    ) {
         self.onPanicUnlock = onPanicUnlock
+        self.onCornerTriggered = onCornerTriggered
     }
 
     deinit {
@@ -62,14 +70,20 @@ public final class CursorFreezer: @unchecked Sendable {
                 return
             }
 
-            let mask: CGEventMask =
-                (1 << CGEventType.mouseMoved.rawValue) |
-                (1 << CGEventType.leftMouseDragged.rawValue) |
-                (1 << CGEventType.rightMouseDragged.rawValue) |
-                (1 << CGEventType.otherMouseDragged.rawValue) |
-                (1 << CGEventType.scrollWheel.rawValue) |
-                (1 << CGEventType.keyDown.rawValue) |
-                (1 << CGEventType.flagsChanged.rawValue)
+            let eventTypes: [CGEventType] = [
+                .mouseMoved,
+                .leftMouseDown,
+                .leftMouseUp,
+                .leftMouseDragged,
+                .rightMouseDown,
+                .rightMouseUp,
+                .rightMouseDragged,
+                .otherMouseDragged,
+                .scrollWheel,
+                .keyDown,
+                .flagsChanged
+            ]
+            let mask = eventTypes.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
 
             let userInfo = Unmanaged.passUnretained(self).toOpaque()
             guard let tap = CGEvent.tapCreate(
@@ -124,6 +138,9 @@ public final class CursorFreezer: @unchecked Sendable {
             let res = ($0.eventTap, $0.runLoop)
             $0.isFrozen = false
             $0.anchorLocation = nil
+            $0.armedCorner = nil
+            $0.swallowedMouseUpRawValue = nil
+            $0.swallowedMouseUpTimestamp = 0
             $0.eventTap = nil
             $0.runLoop = nil
             $0.isRunning = false
@@ -176,6 +193,12 @@ public final class CursorFreezer: @unchecked Sendable {
         }
     }
 
+    public func setArmedCorner(_ corner: TrackpadCorner?) {
+        state.withLock { s in
+            s.armedCorner = corner
+        }
+    }
+
     private func startWatchdog() {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
         timer.schedule(deadline: .now() + .milliseconds(50), repeating: .milliseconds(50))
@@ -183,6 +206,10 @@ public final class CursorFreezer: @unchecked Sendable {
             guard let self else { return }
             let now = ProcessInfo.processInfo.systemUptime
             let timedOut = self.state.withLock { s -> Bool in
+                if s.swallowedMouseUpRawValue != nil && (now - s.swallowedMouseUpTimestamp) > 2.0 {
+                    s.swallowedMouseUpRawValue = nil
+                    s.swallowedMouseUpTimestamp = 0
+                }
                 if s.isFrozen && (now - s.frozenTimestamp) > 0.25 {
                     s.isFrozen = false
                     s.anchorLocation = nil
@@ -226,6 +253,8 @@ public final class CursorFreezer: @unchecked Sendable {
                 if keyCode == 53 && s.isFrozen {
                     s.isFrozen = false
                     s.anchorLocation = nil
+                    s.armedCorner = nil
+                    s.swallowedMouseUpRawValue = nil
                     return true
                 }
                 return false
@@ -241,7 +270,54 @@ public final class CursorFreezer: @unchecked Sendable {
             freezer.state.withLock { $0.isPrecisionModifierActive = precision }
             return Unmanaged.passUnretained(event)
 
-        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel:
+        case .leftMouseDown, .rightMouseDown:
+            let triggeredCorner = freezer.state.withLock { s -> TrackpadCorner? in
+                guard let corner = s.armedCorner else { return nil }
+                s.swallowedMouseUpRawValue = (type == .leftMouseDown)
+                    ? CGEventType.leftMouseUp.rawValue
+                    : CGEventType.rightMouseUp.rawValue
+                s.swallowedMouseUpTimestamp = now
+                return corner
+            }
+            if let triggeredCorner {
+                freezer.onCornerTriggered?(triggeredCorner)
+                return nil
+            }
+            return Unmanaged.passUnretained(event)
+
+        case .leftMouseUp, .rightMouseUp:
+            let shouldSwallow = freezer.state.withLock { s -> Bool in
+                if s.swallowedMouseUpRawValue == type.rawValue {
+                    s.swallowedMouseUpRawValue = nil
+                    s.swallowedMouseUpTimestamp = 0
+                    return true
+                }
+                return false
+            }
+            if shouldSwallow {
+                return nil
+            }
+            return Unmanaged.passUnretained(event)
+
+        case .leftMouseDragged, .rightMouseDragged:
+            let shouldSwallow = freezer.state.withLock { s -> Bool in
+                if s.isFrozen { return true }
+                if let pendingRaw = s.swallowedMouseUpRawValue {
+                    let expectedDrag = (pendingRaw == CGEventType.leftMouseUp.rawValue)
+                        ? CGEventType.leftMouseDragged.rawValue
+                        : CGEventType.rightMouseDragged.rawValue
+                    if type.rawValue == expectedDrag && (now - s.swallowedMouseUpTimestamp) < 2.0 {
+                        return true
+                    }
+                }
+                return false
+            }
+            if shouldSwallow {
+                return nil
+            }
+            return Unmanaged.passUnretained(event)
+
+        case .mouseMoved, .otherMouseDragged, .scrollWheel:
             let frozen = freezer.state.withLock { $0.isFrozen }
             if frozen {
                 return nil

@@ -36,10 +36,20 @@ public final class AppSettingsStore {
         configuration.binding(for: side)
     }
 
+    public func binding(for corner: TrackpadCorner) -> CornerBinding {
+        configuration.binding(for: corner)
+    }
+
     public func updateBinding(for side: EdgeSide, _ mutate: (inout EdgeBinding) -> Void) {
         var next = configuration.binding(for: side)
         mutate(&next)
         configuration.bindings[side] = next
+    }
+
+    public func updateBinding(for corner: TrackpadCorner, _ mutate: (inout CornerBinding) -> Void) {
+        var next = configuration.binding(for: corner)
+        mutate(&next)
+        configuration.corners[corner] = next
     }
 
     public func resetDefaults() {

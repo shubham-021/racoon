@@ -86,6 +86,15 @@ struct RacoonApp: App {
             Text("\(side.displayName): \(binding.isActive ? binding.action.displayName : "Disabled")")
         }
 
+        let activeCorners = TrackpadCorner.allCases.filter { appController.settings.binding(for: $0).isActive }
+        if !activeCorners.isEmpty {
+            Divider()
+            ForEach(activeCorners) { corner in
+                let binding = appController.settings.binding(for: corner)
+                Text("\(corner.displayName) Corner: \(binding.summaryLabel)")
+            }
+        }
+
         Divider()
 
         Button("Settings & Trackpad Visualizer...") {

@@ -2,9 +2,16 @@ import RacoonCore
 import SwiftUI
 
 struct TrackpadVisualizerView: View {
+    enum Mode {
+        case edges
+        case corners
+    }
+
     let configuration: AppConfiguration
     let snapshot: VisualizerSnapshot
+    var mode: Mode = .edges
     @Binding var selectedEdge: EdgeSide
+    @Binding var selectedCorner: TrackpadCorner
 
     var body: some View {
         VStack(spacing: 10) {
@@ -22,6 +29,11 @@ struct TrackpadVisualizerView: View {
                     edgeBand(.right, in: size)
                     edgeBand(.top, in: size)
                     edgeBand(.bottom, in: size)
+
+                    cornerBox(.topLeft, in: size)
+                    cornerBox(.topRight, in: size)
+                    cornerBox(.bottomLeft, in: size)
+                    cornerBox(.bottomRight, in: size)
 
                     ForEach(snapshot.touches, id: \.id) { touch in
                         let point = CGPoint(
@@ -86,9 +98,75 @@ struct TrackpadVisualizerView: View {
             .frame(width: rect.width, height: rect.height)
             .position(x: rect.midX, y: rect.midY)
             .contentShape(Rectangle())
+            .allowsHitTesting(mode == .edges)
             .onTapGesture {
                 selectedEdge = side
             }
+    }
+
+    @ViewBuilder
+    private func cornerBox(_ corner: TrackpadCorner, in size: CGSize) -> some View {
+        let binding = configuration.binding(for: corner)
+        let isSelected = mode == .corners && selectedCorner == corner
+        let isArmed = snapshot.activeCorner == corner && snapshot.visualState == .cornerArmed
+        let rect = cornerRect(for: corner, binding: binding, in: size)
+
+        let fillColor: Color = {
+            if isArmed { return .green.opacity(0.50) }
+            if !binding.isActive {
+                return mode == .corners ? .secondary.opacity(0.14) : .clear
+            }
+            if isSelected { return .accentColor.opacity(0.38) }
+            return mode == .corners ? .accentColor.opacity(0.20) : .accentColor.opacity(0.14)
+        }()
+
+        let strokeColor: Color = {
+            if isArmed { return .green }
+            if isSelected { return .accentColor }
+            if binding.isActive { return .accentColor.opacity(0.55) }
+            if mode == .corners { return .secondary.opacity(0.28) }
+            return .clear
+        }()
+
+        RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(fillColor)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(strokeColor, lineWidth: isSelected || isArmed ? 1.5 : 1)
+            )
+            .overlay {
+                if mode == .corners || binding.isActive {
+                    Image(systemName: binding.isActive ? binding.actionKind.symbolName : "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isArmed ? .green : (binding.isActive ? Color.accentColor : .secondary))
+                }
+            }
+            .frame(width: rect.width, height: rect.height)
+            .position(x: rect.midX, y: rect.midY)
+            .contentShape(Rectangle())
+            .allowsHitTesting(mode == .corners)
+            .onTapGesture {
+                if mode == .corners {
+                    selectedCorner = corner
+                }
+            }
+    }
+
+    private func cornerRect(for corner: TrackpadCorner, binding: CornerBinding, in size: CGSize) -> CGRect {
+        let ratio = CGFloat(binding.zoneSizePercent)
+        let w = max(24, size.width * ratio - 4)
+        let h = max(22, size.height * ratio - 4)
+
+        switch corner {
+        case .topLeft:
+            return CGRect(x: 4, y: 4, width: w, height: h)
+        case .topRight:
+            return CGRect(x: size.width - w - 4, y: 4, width: w, height: h)
+        case .bottomLeft:
+            return CGRect(x: 4, y: size.height - h - 4, width: w, height: h)
+        case .bottomRight:
+            return CGRect(x: size.width - w - 4, y: size.height - h - 4, width: w, height: h)
+        }
     }
 
     private func bandRect(for side: EdgeSide, binding: EdgeBinding, in size: CGSize) -> CGRect {
@@ -132,7 +210,7 @@ struct TrackpadVisualizerView: View {
 
     private func touchColor(for state: EngineVisualState) -> Color {
         switch state {
-        case .engaged, .candidate: .green
+        case .engaged, .candidate, .cornerArmed: .green
         case .suppressedPalm, .suppressedTyping: .orange
         case .ignoredCenter, .idle, .disabled: .accentColor
         }
@@ -141,13 +219,17 @@ struct TrackpadVisualizerView: View {
     private var statusLabel: String {
         switch snapshot.visualState {
         case .idle:
-            return "Touch any trackpad edge to test"
+            return mode == .corners ? "Click any trackpad corner to test" : "Touch any trackpad edge to test"
         case .candidate:
             return "Edge detected (\(snapshot.activeEdge?.displayName ?? ""))"
         case .engaged:
             let edgeName = snapshot.activeEdge?.displayName ?? ""
             let actionName = snapshot.activeEdge.map { configuration.binding(for: $0).action.displayName } ?? ""
             return "Active: \(edgeName) -> \(actionName)"
+        case .cornerArmed:
+            let cornerName = snapshot.activeCorner?.displayName ?? ""
+            let actionName = snapshot.activeCorner.map { configuration.binding(for: $0).summaryLabel } ?? ""
+            return "Corner armed: \(cornerName) -> \(actionName) (click to run)"
         case .ignoredCenter:
             return "Ignored (center / multi-finger touch)"
         case .suppressedTyping:
@@ -162,6 +244,7 @@ struct TrackpadVisualizerView: View {
     private var statusSymbol: String {
         switch snapshot.visualState {
         case .engaged, .candidate: "checkmark.circle.fill"
+        case .cornerArmed: "cursorarrow.click"
         case .suppressedPalm, .suppressedTyping: "hand.raised.fill"
         case .disabled: "pause.circle"
         case .idle, .ignoredCenter: "hand.point.up.left"
@@ -170,7 +253,7 @@ struct TrackpadVisualizerView: View {
 
     private var statusColor: Color {
         switch snapshot.visualState {
-        case .engaged, .candidate: .green
+        case .engaged, .candidate, .cornerArmed: .green
         case .suppressedPalm, .suppressedTyping: .orange
         case .disabled, .idle, .ignoredCenter: .secondary
         }

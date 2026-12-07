@@ -4,6 +4,7 @@ public enum EngineVisualState: String, Sendable, Equatable {
     case idle
     case candidate
     case engaged
+    case cornerArmed
     case ignoredCenter
     case suppressedTyping
     case suppressedPalm
@@ -20,17 +21,20 @@ public struct EdgeFrameOutput: Sendable, Equatable {
     public let shouldFreezeCursor: Bool
     public let visualState: EngineVisualState
     public let activeEdge: EdgeSide?
+    public let armedCorner: TrackpadCorner?
     public let events: [EdgeSliderEvent]
 
     public init(
         shouldFreezeCursor: Bool,
         visualState: EngineVisualState,
         activeEdge: EdgeSide?,
+        armedCorner: TrackpadCorner? = nil,
         events: [EdgeSliderEvent]
     ) {
         self.shouldFreezeCursor = shouldFreezeCursor
         self.visualState = visualState
         self.activeEdge = activeEdge
+        self.armedCorner = armedCorner
         self.events = events
     }
 }
@@ -39,12 +43,14 @@ public struct EdgeSliderStateMachine: Sendable {
     private enum PhaseState: Equatable {
         case idle
         case ignored(fingerID: Int32, reason: EngineVisualState)
+        case cornerArmed(fingerID: Int32, corner: TrackpadCorner, startX: Float, startY: Float)
         case candidate(fingerID: Int32, edge: EdgeSide, startX: Float, startY: Float, lastX: Float, lastY: Float)
         case engaged(fingerID: Int32, edge: EdgeSide, lastX: Float, lastY: Float)
     }
 
     private static let activationTravelThreshold: Float = 0.012
     private static let inwardCancelThreshold: Float = 0.025
+    private static let cornerDragCancelThreshold: Float = 0.045
 
     private var state: PhaseState = .idle
 
@@ -99,6 +105,41 @@ public struct EdgeSliderStateMachine: Sendable {
                 )
             }
             return EdgeFrameOutput(shouldFreezeCursor: false, visualState: reason, activeEdge: nil, events: [])
+
+        case let .cornerArmed(fingerID, corner, startX, startY):
+            if fingerID != touch.id {
+                state = .idle
+                return handleInitialContact(
+                    touch,
+                    config: config,
+                    now: now,
+                    lastKeyEventTime: lastKeyEventTime
+                )
+            }
+
+            guard config.binding(for: corner).isActive else {
+                state = .idle
+                return EdgeFrameOutput(shouldFreezeCursor: false, visualState: .idle, activeEdge: nil, events: [])
+            }
+
+            if touch.ellipseArea > config.palmAreaThreshold {
+                state = .ignored(fingerID: touch.id, reason: .suppressedPalm)
+                return EdgeFrameOutput(shouldFreezeCursor: false, visualState: .suppressedPalm, activeEdge: nil, events: [])
+            }
+
+            let travel = hypot(touch.x - startX, touch.y - startY)
+            if travel > Self.cornerDragCancelThreshold || Self.matchingCorner(forX: touch.x, y: touch.y, config: config) != corner {
+                state = .ignored(fingerID: touch.id, reason: .ignoredCenter)
+                return EdgeFrameOutput(shouldFreezeCursor: false, visualState: .ignoredCenter, activeEdge: nil, events: [])
+            }
+
+            return EdgeFrameOutput(
+                shouldFreezeCursor: false,
+                visualState: .cornerArmed,
+                activeEdge: nil,
+                armedCorner: corner,
+                events: []
+            )
 
         case let .candidate(fingerID, edge, startX, startY, _, _):
             if fingerID != touch.id {
@@ -251,6 +292,38 @@ public struct EdgeSliderStateMachine: Sendable {
         return bestMatch?.side
     }
 
+    public static func matchingCorner(forX x: Float, y: Float, config: AppConfiguration) -> TrackpadCorner? {
+        var bestMatch: (corner: TrackpadCorner, depth: Double)?
+        let fx = Double(x)
+        let fy = Double(y)
+
+        for corner in TrackpadCorner.allCases {
+            let binding = config.binding(for: corner)
+            guard binding.isActive else { continue }
+
+            let size = binding.zoneSizePercent
+            let depth: Double?
+            switch corner {
+            case .topLeft:
+                depth = (fx <= size && fy >= (1.0 - size)) ? min(size - fx, fy - (1.0 - size)) : nil
+            case .topRight:
+                depth = (fx >= (1.0 - size) && fy >= (1.0 - size)) ? min(fx - (1.0 - size), fy - (1.0 - size)) : nil
+            case .bottomLeft:
+                depth = (fx <= size && fy <= size) ? min(size - fx, size - fy) : nil
+            case .bottomRight:
+                depth = (fx >= (1.0 - size) && fy <= size) ? min(fx - (1.0 - size), size - fy) : nil
+            }
+
+            if let depth {
+                if bestMatch == nil || depth > bestMatch!.depth {
+                    bestMatch = (corner, depth)
+                }
+            }
+        }
+
+        return bestMatch?.corner
+    }
+
     private mutating func handleInitialContact(
         _ touch: TouchSample,
         config: AppConfiguration,
@@ -268,6 +341,17 @@ public struct EdgeSliderStateMachine: Sendable {
         if touch.ellipseArea > config.palmAreaThreshold {
             state = .ignored(fingerID: touch.id, reason: .suppressedPalm)
             return EdgeFrameOutput(shouldFreezeCursor: false, visualState: .suppressedPalm, activeEdge: nil, events: [])
+        }
+
+        if let corner = Self.matchingCorner(forX: touch.x, y: touch.y, config: config) {
+            state = .cornerArmed(fingerID: touch.id, corner: corner, startX: touch.x, startY: touch.y)
+            return EdgeFrameOutput(
+                shouldFreezeCursor: false,
+                visualState: .cornerArmed,
+                activeEdge: nil,
+                armedCorner: corner,
+                events: []
+            )
         }
 
         guard let edge = Self.matchingEdge(forX: touch.x, y: touch.y, config: config) else {

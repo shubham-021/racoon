@@ -40,6 +40,7 @@ public struct AppConfiguration: Codable, Equatable, Sendable {
     public var typingCooldownMs: Int
     public var palmAreaThreshold: Float
     public var bindings: [EdgeSide: EdgeBinding]
+    public var corners: [TrackpadCorner: CornerBinding]
 
     public init(
         isGloballyEnabled: Bool = true,
@@ -48,7 +49,8 @@ public struct AppConfiguration: Codable, Equatable, Sendable {
         precisionModifierEnabled: Bool = true,
         typingCooldownMs: Int = 250,
         palmAreaThreshold: Float = 420.0,
-        bindings: [EdgeSide: EdgeBinding] = AppConfiguration.defaultBindings
+        bindings: [EdgeSide: EdgeBinding] = AppConfiguration.defaultBindings,
+        corners: [TrackpadCorner: CornerBinding] = AppConfiguration.defaultCorners
     ) {
         self.isGloballyEnabled = isGloballyEnabled
         self.freezeCursorDuringSlide = freezeCursorDuringSlide
@@ -57,6 +59,7 @@ public struct AppConfiguration: Codable, Equatable, Sendable {
         self.typingCooldownMs = max(0, typingCooldownMs)
         self.palmAreaThreshold = max(50.0, palmAreaThreshold)
         self.bindings = bindings
+        self.corners = corners
     }
 
     public static let defaultBindings: [EdgeSide: EdgeBinding] = [
@@ -66,7 +69,56 @@ public struct AppConfiguration: Codable, Equatable, Sendable {
         .bottom: EdgeBinding(isEnabled: false, action: .smoothScroll)
     ]
 
+    public static let defaultCorners: [TrackpadCorner: CornerBinding] = [
+        .topLeft: CornerBinding(),
+        .topRight: CornerBinding(),
+        .bottomLeft: CornerBinding(),
+        .bottomRight: CornerBinding()
+    ]
+
     public func binding(for side: EdgeSide) -> EdgeBinding {
         bindings[side] ?? EdgeBinding(isEnabled: false, action: .none)
+    }
+
+    public func binding(for corner: TrackpadCorner) -> CornerBinding {
+        corners[corner] ?? CornerBinding()
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case isGloballyEnabled
+        case freezeCursorDuringSlide
+        case hudEnabled
+        case precisionModifierEnabled
+        case typingCooldownMs
+        case palmAreaThreshold
+        case bindings
+        case corners
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let isGloballyEnabled = try container.decodeIfPresent(Bool.self, forKey: .isGloballyEnabled) ?? true
+        let freezeCursorDuringSlide = try container.decodeIfPresent(Bool.self, forKey: .freezeCursorDuringSlide) ?? true
+        let hudEnabled = try container.decodeIfPresent(Bool.self, forKey: .hudEnabled) ?? true
+        let precisionModifierEnabled = try container.decodeIfPresent(Bool.self, forKey: .precisionModifierEnabled) ?? true
+        let typingCooldownMs = try container.decodeIfPresent(Int.self, forKey: .typingCooldownMs) ?? 250
+        let palmAreaThreshold = try container.decodeIfPresent(Float.self, forKey: .palmAreaThreshold) ?? 420.0
+        let bindings = try container.decodeIfPresent([EdgeSide: EdgeBinding].self, forKey: .bindings) ?? Self.defaultBindings
+        let corners = try container.decodeIfPresent([TrackpadCorner: CornerBinding].self, forKey: .corners) ?? Self.defaultCorners
+
+        self.init(
+            isGloballyEnabled: isGloballyEnabled,
+            freezeCursorDuringSlide: freezeCursorDuringSlide,
+            hudEnabled: hudEnabled,
+            precisionModifierEnabled: precisionModifierEnabled,
+            typingCooldownMs: typingCooldownMs,
+            palmAreaThreshold: palmAreaThreshold,
+            bindings: bindings,
+            corners: corners
+        )
+    }
+
+    static func decodeForTesting(json: String) throws -> AppConfiguration {
+        try JSONDecoder().decode(AppConfiguration.self, from: Data(json.utf8))
     }
 }

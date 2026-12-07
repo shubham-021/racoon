@@ -74,6 +74,34 @@ public final class AudioVolumeController: ContinuousControl, @unchecked Sendable
         updateMuteIfSupported(deviceID: deviceID, muted: clamped <= 0.001)
     }
 
+    @discardableResult
+    public func toggleMute() -> Bool? {
+        guard let deviceID = defaultOutputDeviceID() else { return nil }
+        var muteAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectHasProperty(deviceID, &muteAddress) else { return nil }
+
+        var currentMute: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(deviceID, &muteAddress, 0, nil, &size, &currentMute) == noErr else {
+            return nil
+        }
+
+        var settable: DarwinBoolean = false
+        AudioObjectIsPropertySettable(deviceID, &muteAddress, &settable)
+        guard settable.boolValue else { return nil }
+
+        let nextMuted = (currentMute == 0)
+        var nextValue: UInt32 = nextMuted ? 1 : 0
+        guard AudioObjectSetPropertyData(deviceID, &muteAddress, 0, nil, size, &nextValue) == noErr else {
+            return nil
+        }
+        return nextMuted
+    }
+
     private func updateMuteIfSupported(deviceID: AudioDeviceID, muted: Bool) {
         var muteAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,

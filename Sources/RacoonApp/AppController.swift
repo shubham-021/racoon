@@ -45,6 +45,11 @@ final class AppController {
                     self?.hudManager.update(with: update)
                 }
             },
+            onCornerHUDUpdate: { [weak self] update in
+                Task { @MainActor [weak self] in
+                    self?.hudManager.showCorner(update)
+                }
+            },
             onVisualizerUpdate: { [weak self] snapshot in
                 Task { @MainActor [weak self] in
                     self?.visualizerSnapshot = snapshot

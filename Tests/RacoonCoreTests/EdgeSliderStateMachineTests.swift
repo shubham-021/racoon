@@ -274,4 +274,139 @@ struct EdgeSliderStateMachineTests {
         #expect(second.multitouchStarted == false)
         #expect(second.eventTapStarted == false)
     }
+
+    @Test("Corner matching arms inside active corners and ignores disabled or incomplete corners")
+    func cornerMatchingAndValidation() {
+        var config = AppConfiguration()
+        config.corners[.bottomRight] = CornerBinding(
+            isEnabled: true,
+            actionKind: .runCommand,
+            command: "echo hi",
+            zoneSizePercent: 0.14
+        )
+        config.corners[.topLeft] = CornerBinding(
+            isEnabled: true,
+            actionKind: .runCommand,
+            command: "   ",
+            zoneSizePercent: 0.14
+        )
+        config.corners[.bottomLeft] = CornerBinding(
+            isEnabled: false,
+            actionKind: .toggleMute,
+            zoneSizePercent: 0.14
+        )
+
+        #expect(config.binding(for: .bottomRight).isActive == true)
+        #expect(config.binding(for: .topLeft).isActive == false)
+        #expect(config.binding(for: .bottomLeft).isActive == false)
+
+        #expect(EdgeSliderStateMachine.matchingCorner(forX: 0.94, y: 0.05, config: config) == .bottomRight)
+        #expect(EdgeSliderStateMachine.matchingCorner(forX: 0.05, y: 0.95, config: config) == nil)
+        #expect(EdgeSliderStateMachine.matchingCorner(forX: 0.05, y: 0.05, config: config) == nil)
+        #expect(EdgeSliderStateMachine.matchingCorner(forX: 0.50, y: 0.50, config: config) == nil)
+    }
+
+    @Test("Corner click arms on single corner touch and disarms on drag, multi-finger, or center entry")
+    func cornerArmingSafetyGuards() {
+        var config = AppConfiguration()
+        config.corners[.bottomRight] = CornerBinding(
+            isEnabled: true,
+            actionKind: .toggleMute,
+            zoneSizePercent: 0.14
+        )
+        var machine = EdgeSliderStateMachine()
+
+        let armed = machine.process(
+            touches: [TouchSample(id: 1, x: 0.94, y: 0.05, phase: .making)],
+            config: config,
+            now: 1.0,
+            lastKeyEventTime: nil,
+            isPrecisionModifierActive: false
+        )
+        #expect(armed.visualState == .cornerArmed)
+        #expect(armed.armedCorner == .bottomRight)
+        #expect(armed.shouldFreezeCursor == false)
+
+        // Multi-finger touch immediately disarms corner click.
+        let multi = machine.process(
+            touches: [
+                TouchSample(id: 1, x: 0.94, y: 0.05, phase: .touching),
+                TouchSample(id: 2, x: 0.50, y: 0.50, phase: .making)
+            ],
+            config: config,
+            now: 1.02,
+            lastKeyEventTime: nil,
+            isPrecisionModifierActive: false
+        )
+        #expect(multi.armedCorner == nil)
+
+        // Dragging away from corner cancels armed corner.
+        _ = machine.reset()
+        _ = machine.process(
+            touches: [TouchSample(id: 3, x: 0.94, y: 0.05, phase: .making)],
+            config: config,
+            now: 2.0,
+            lastKeyEventTime: nil,
+            isPrecisionModifierActive: false
+        )
+        let dragged = machine.process(
+            touches: [TouchSample(id: 3, x: 0.80, y: 0.20, phase: .touching)],
+            config: config,
+            now: 2.02,
+            lastKeyEventTime: nil,
+            isPrecisionModifierActive: false
+        )
+        #expect(dragged.armedCorner == nil)
+        #expect(dragged.visualState == .ignoredCenter)
+
+        // Starting from center and sliding into corner stays ignored.
+        _ = machine.reset()
+        _ = machine.process(
+            touches: [TouchSample(id: 4, x: 0.50, y: 0.50, phase: .making)],
+            config: config,
+            now: 3.0,
+            lastKeyEventTime: nil,
+            isPrecisionModifierActive: false
+        )
+        let centerSlideIn = machine.process(
+            touches: [TouchSample(id: 4, x: 0.95, y: 0.05, phase: .touching)],
+            config: config,
+            now: 3.02,
+            lastKeyEventTime: nil,
+            isPrecisionModifierActive: false
+        )
+        #expect(centerSlideIn.armedCorner == nil)
+    }
+
+    @Test("Legacy AppConfiguration JSON without corners decodes safely")
+    func legacyConfigurationDecodesWithDefaultCorners() throws {
+        let legacyJSON = """
+        {
+          "isGloballyEnabled": true,
+          "freezeCursorDuringSlide": true,
+          "hudEnabled": true,
+          "precisionModifierEnabled": true,
+          "typingCooldownMs": 250,
+          "palmAreaThreshold": 420.0,
+          "bindings": []
+        }
+        """
+        let decoded = try AppConfiguration.decodeForTesting(json: legacyJSON)
+        #expect(decoded.corners.count == 4)
+        #expect(decoded.binding(for: .bottomRight).isActive == false)
+    }
+
+    @Test("CornerActionExecutor executes shell command cleanly")
+    func cornerShellCommandExecution() async {
+        let binding = CornerBinding(
+            isEnabled: true,
+            actionKind: .runCommand,
+            command: "/bin/echo racoon-corner-ok"
+        )
+        let executor = CornerActionExecutor()
+        let result = await executor.testExecute(binding)
+        #expect(result.succeeded == true)
+        #expect(result.exitCode == 0)
+        #expect(result.message.contains("racoon-corner-ok"))
+    }
 }

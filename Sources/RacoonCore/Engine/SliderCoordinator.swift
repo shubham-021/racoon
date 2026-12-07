@@ -15,15 +15,34 @@ public struct HUDUpdate: Sendable, Equatable {
     }
 }
 
+public struct CornerHUDUpdate: Sendable, Equatable {
+    public let corner: TrackpadCorner
+    public let title: String
+    public let symbolName: String
+
+    public init(corner: TrackpadCorner, title: String, symbolName: String) {
+        self.corner = corner
+        self.title = title
+        self.symbolName = symbolName
+    }
+}
+
 public struct VisualizerSnapshot: Sendable, Equatable {
     public let touches: [TouchSample]
     public let visualState: EngineVisualState
     public let activeEdge: EdgeSide?
+    public let activeCorner: TrackpadCorner?
 
-    public init(touches: [TouchSample], visualState: EngineVisualState, activeEdge: EdgeSide?) {
+    public init(
+        touches: [TouchSample],
+        visualState: EngineVisualState,
+        activeEdge: EdgeSide?,
+        activeCorner: TrackpadCorner? = nil
+    ) {
         self.touches = touches
         self.visualState = visualState
         self.activeEdge = activeEdge
+        self.activeCorner = activeCorner
     }
 }
 
@@ -39,6 +58,7 @@ public final class SliderCoordinator: @unchecked Sendable {
         var quantizer = DetentQuantizer()
         var activeLevel: Double?
         var scrollDetentAccumulator: Double = 0
+        var latestDeviceID: UInt64 = 0
         var isMultitouchStarted = false
         var publishVisualizer = false
     }
@@ -46,26 +66,35 @@ public final class SliderCoordinator: @unchecked Sendable {
     private let lock: OSAllocatedUnfairLock<EngineState>
     private let multitouch = MultitouchBridge()
     private let haptics = HapticEngine()
-    private lazy var cursorFreezer = CursorFreezer { [weak self] in
-        self?.handlePanicUnlock()
-    }
+    private lazy var cursorFreezer = CursorFreezer(
+        onPanicUnlock: { [weak self] in
+            self?.handlePanicUnlock()
+        },
+        onCornerTriggered: { [weak self] corner in
+            self?.handleCornerTriggered(corner)
+        }
+    )
 
     private let volumeController = AudioVolumeController()
     private let displayController = DisplayBrightnessController()
     private let keyboardController = KeyboardBrightnessController()
     private let nightShiftController = NightShiftController()
     private let scrollZoomController = ScrollZoomController()
+    private lazy var cornerExecutor = CornerActionExecutor(volumeController: volumeController)
 
     private let onHUDUpdate: @Sendable (HUDUpdate) -> Void
+    private let onCornerHUDUpdate: (@Sendable (CornerHUDUpdate) -> Void)?
     private let onVisualizerUpdate: @Sendable (VisualizerSnapshot) -> Void
 
     public init(
         configuration: AppConfiguration,
         onHUDUpdate: @escaping @Sendable (HUDUpdate) -> Void,
+        onCornerHUDUpdate: (@Sendable (CornerHUDUpdate) -> Void)? = nil,
         onVisualizerUpdate: @escaping @Sendable (VisualizerSnapshot) -> Void
     ) {
         self.lock = OSAllocatedUnfairLock(initialState: EngineState(config: configuration))
         self.onHUDUpdate = onHUDUpdate
+        self.onCornerHUDUpdate = onCornerHUDUpdate
         self.onVisualizerUpdate = onVisualizerUpdate
     }
 
@@ -132,12 +161,39 @@ public final class SliderCoordinator: @unchecked Sendable {
         onVisualizerUpdate(VisualizerSnapshot(touches: [], visualState: resetOutput.visualState, activeEdge: nil))
     }
 
+    private func handleCornerTriggered(_ corner: TrackpadCorner) {
+        let (binding, enabled, hudEnabled, deviceID) = lock.withLock { state -> (CornerBinding, Bool, Bool, UInt64) in
+            (
+                state.config.binding(for: corner),
+                state.config.isGloballyEnabled,
+                state.config.hudEnabled,
+                state.latestDeviceID
+            )
+        }
+        guard enabled, binding.isActive else { return }
+
+        if binding.hapticsEnabled {
+            haptics.play(.tick, deviceID: deviceID)
+        }
+        cornerExecutor.execute(binding)
+        if hudEnabled {
+            onCornerHUDUpdate?(
+                CornerHUDUpdate(
+                    corner: corner,
+                    title: binding.summaryLabel,
+                    symbolName: binding.actionKind.symbolName
+                )
+            )
+        }
+    }
+
     private func handleTouchFrame(deviceID: UInt64, samples: [TouchSample]) {
         let now = ProcessInfo.processInfo.systemUptime
         let lastKey = cursorFreezer.lastKeyEventTime
         let precision = cursorFreezer.isPrecisionModifierActive
 
         let (output, shouldPublishVis) = lock.withLock { state -> (EdgeFrameOutput, Bool) in
+            state.latestDeviceID = deviceID
             let out = state.stateMachine.process(
                 touches: samples,
                 config: state.config,
@@ -148,6 +204,7 @@ public final class SliderCoordinator: @unchecked Sendable {
             return (out, state.publishVisualizer)
         }
 
+        cursorFreezer.setArmedCorner(output.armedCorner)
         cursorFreezer.setFrozen(output.shouldFreezeCursor, now: now)
         if output.shouldFreezeCursor {
             cursorFreezer.refreshActiveTouch(now: now)
@@ -162,7 +219,8 @@ public final class SliderCoordinator: @unchecked Sendable {
                 VisualizerSnapshot(
                     touches: samples.filter { $0.phase.isActiveContact },
                     visualState: output.visualState,
-                    activeEdge: output.activeEdge
+                    activeEdge: output.activeEdge,
+                    activeCorner: output.armedCorner
                 )
             )
         }
