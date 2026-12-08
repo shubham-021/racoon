@@ -1,17 +1,22 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
+set -eu
+if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-EXTRA_FLAGS=(${SWIFT_BUILD_FLAGS:-})
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+ROOT_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 CLT_FRAMEWORKS="/Library/Developer/CommandLineTools/Library/Developer/Frameworks"
 DEV_DIR="$(xcode-select -p)"
 
-cd "$ROOT_DIR"
-if [[ "$DEV_DIR" == "/Library/Developer/CommandLineTools" ]]; then
-    swift test "${EXTRA_FLAGS[@]}" \
+cd -- "$ROOT_DIR"
+set -f
+set -- ${SWIFT_BUILD_FLAGS:-}
+set +f
+if [ "$DEV_DIR" = "/Library/Developer/CommandLineTools" ]; then
+    swift test "$@" \
         -Xswiftc "-F${CLT_FRAMEWORKS}" \
         -Xlinker "-F${CLT_FRAMEWORKS}" \
         -Xlinker -rpath -Xlinker "${CLT_FRAMEWORKS}"
 else
-    swift test "${EXTRA_FLAGS[@]}"
+    swift test "$@"
 fi

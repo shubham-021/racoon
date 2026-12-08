@@ -1,36 +1,39 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
+set -eu
+if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+ROOT_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 CONFIG="${1:-release}"
 APP_DIR="$ROOT_DIR/build/Racoon.app"
-EXTRA_FLAGS=(${SWIFT_BUILD_FLAGS:-})
 
 resolve_sign_identity() {
-    if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
-        echo "$CODESIGN_IDENTITY"
+    if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+        printf '%s\n' "$CODESIGN_IDENTITY"
         return
     fi
 
-    local identities
-    identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-    for pattern in '"Racoon Dev"' '"Apple Development:' '"Developer ID Application:'; do
-        local hash
-        hash="$(printf '%s\n' "$identities" | awk -v pat="$pattern" 'index($0, pat) { print $2; exit }')"
-        if [[ -n "$hash" ]]; then
-            echo "$hash"
+    _identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+    for _pattern in '"Racoon Dev"' '"Apple Development:' '"Developer ID Application:'; do
+        _hash="$(printf '%s\n' "$_identities" | awk -v pat="$_pattern" 'index($0, pat) { print $2; exit }')"
+        if [ -n "$_hash" ]; then
+            printf '%s\n' "$_hash"
             return
         fi
     done
 
-    echo "-"
+    printf '%s\n' "-"
 }
 
 SIGN_IDENTITY="$(resolve_sign_identity)"
 
-cd "$ROOT_DIR"
-swift build -c "$CONFIG" "${EXTRA_FLAGS[@]}"
-BIN_DIR="$(swift build -c "$CONFIG" "${EXTRA_FLAGS[@]}" --show-bin-path)"
+cd -- "$ROOT_DIR"
+set -f
+set -- ${SWIFT_BUILD_FLAGS:-}
+set +f
+swift build -c "$CONFIG" "$@"
+BIN_DIR="$(swift build -c "$CONFIG" "$@" --show-bin-path)"
 BIN_PATH="$BIN_DIR/RacoonApp"
 
 rm -rf "$APP_DIR"
@@ -42,8 +45,8 @@ cp "$ROOT_DIR/Sources/RacoonApp/Resources/MenuBarIcon.png" "$APP_DIR/Contents/Re
 cp "$ROOT_DIR/Sources/RacoonApp/Resources/AppIcon.png" "$APP_DIR/Contents/Resources/AppIcon.png"
 
 codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_DIR"
-echo "Built $APP_DIR (signed with: $SIGN_IDENTITY)"
-if [[ "$SIGN_IDENTITY" == "-" ]]; then
-    echo "Note: Ad-hoc signing pins macOS TCC permissions to each build's cdhash, so rebuilds invalidate grants."
-    echo "      Create a 'Racoon Dev' Code Signing certificate in Keychain Access (or set CODESIGN_IDENTITY) to keep grants across builds."
+printf 'Built %s (signed with: %s)\n' "$APP_DIR" "$SIGN_IDENTITY"
+if [ "$SIGN_IDENTITY" = "-" ]; then
+    printf '%s\n' "Note: Ad-hoc signing pins macOS TCC permissions to each build's cdhash, so rebuilds invalidate grants."
+    printf '%s\n' "      Create a 'Racoon Dev' Code Signing certificate in Keychain Access (or set CODESIGN_IDENTITY) to keep grants across builds."
 fi

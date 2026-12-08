@@ -1,12 +1,15 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
+set -eu
+if (set -o pipefail) 2>/dev/null; then set -o pipefail; fi
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+ROOT_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 SRC_PNG="${1:-$ROOT_DIR/racoon.png}"
 ICONSET_DIR="$(mktemp -d /tmp/RacoonIcon.XXXXXX)/Racoon.iconset"
 
 mkdir -p "$ICONSET_DIR" "$ROOT_DIR/Resources" "$ROOT_DIR/Sources/RacoonApp/Resources"
-trap 'rm -rf "$(dirname "$ICONSET_DIR")"' EXIT
+trap 'rm -rf "$(dirname -- "$ICONSET_DIR")"' EXIT
 
 sips -z 16 16     "$SRC_PNG" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null
 sips -z 32 32     "$SRC_PNG" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null
@@ -27,4 +30,4 @@ sips -z 512 512 "$ROOT_DIR/Sources/RacoonApp/Resources/AppIcon.png" >/dev/null
 sips -c 1010 1010 "$SRC_PNG" --out "$ROOT_DIR/Sources/RacoonApp/Resources/MenuBarIcon.png" >/dev/null
 sips -z 36 36 "$ROOT_DIR/Sources/RacoonApp/Resources/MenuBarIcon.png" >/dev/null
 
-echo "Generated AppIcon.icns and app image resources from $SRC_PNG"
+printf 'Generated AppIcon.icns and app image resources from %s\n' "$SRC_PNG"
