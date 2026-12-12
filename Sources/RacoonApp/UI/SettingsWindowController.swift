@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let appController: AppController
+    private let viewModel = SettingsViewModel()
     private var window: NSWindow?
     private var terminationObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
@@ -47,6 +48,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        viewModel.hotkeyRecorder.stopRecording()
         appController.setVisualizerActive(false)
         NSApp.setActivationPolicy(.accessory)
     }
@@ -57,6 +59,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let rootView = SettingsView(
             settings: appController.settings,
             appController: appController,
+            viewModel: viewModel,
             onSaveAndDone: { [weak self] in
                 self?.saveAndClose()
             }

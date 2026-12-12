@@ -4,8 +4,6 @@ import SwiftUI
 struct PermissionsView: View {
     let appController: AppController
 
-    @State private var promptedInputMonitoringSettings = false
-
     private var needsPolling: Bool {
         !appController.permissions.allGranted || !appController.multitouchStarted || !appController.eventTapStarted
     }
@@ -31,11 +29,11 @@ struct PermissionsView: View {
                 subtitle: "Reads raw built-in MacBook trackpad touch coordinates.",
                 granted: appController.permissions.inputMonitoringGranted && appController.multitouchStarted,
                 requestAction: {
-                    promptedInputMonitoringSettings = true
+                    appController.promptedInputMonitoringSettings = true
                     PermissionsManager.requestInputMonitoring()
                 },
                 openSettingsAction: {
-                    promptedInputMonitoringSettings = true
+                    appController.promptedInputMonitoringSettings = true
                     PermissionsManager.openInputMonitoringSettings()
                 }
             )
@@ -53,7 +51,7 @@ struct PermissionsView: View {
             )
 
             if !appController.permissions.inputMonitoringGranted &&
-                promptedInputMonitoringSettings &&
+                appController.promptedInputMonitoringSettings &&
                 Bundle.main.bundleURL.pathExtension == "app" {
                 HStack(spacing: 12) {
                     Text("Already enabled Input Monitoring in System Settings? macOS often requires restarting the app for it to take effect (or toggling an older ad-hoc entry off and on).")

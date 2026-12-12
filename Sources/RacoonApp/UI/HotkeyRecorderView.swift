@@ -1,66 +1,36 @@
 import AppKit
 import CoreGraphics
+import Observation
 import RacoonCore
 import SwiftUI
 
-struct HotkeyRecorderView: View {
-    @Binding var hotkey: HotkeyBinding?
-    @State private var isRecording = false
-    @State private var eventMonitor: Any?
+@MainActor
+@Observable
+final class HotkeyRecorderModel {
+    var isRecording = false
+    @ObservationIgnored private var eventMonitor: Any?
 
-    var body: some View {
-        HStack(spacing: 8) {
-            Button {
-                if isRecording {
-                    stopRecording()
-                } else {
-                    startRecording()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: isRecording ? "record.circle" : "keyboard")
-                        .foregroundStyle(isRecording ? .red : .secondary)
-                    Text(buttonLabel)
-                        .monospacedDigit()
-                }
-                .frame(minWidth: 160)
-            }
-            .buttonStyle(.bordered)
-
-            if hotkey != nil && !isRecording {
-                Button("Clear") {
-                    hotkey = nil
-                }
-            }
-        }
-        .onDisappear {
-            stopRecording()
-        }
+    isolated deinit {
+        stopRecording()
     }
 
-    private var buttonLabel: String {
-        if isRecording {
-            return "Press Shortcut (Esc cancels)"
-        }
-        return hotkey?.displayString ?? "Record Shortcut..."
-    }
-
-    private func startRecording() {
+    func startRecording(onCapture: @escaping @MainActor (HotkeyBinding) -> Void) {
         stopRecording()
         isRecording = true
-        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
             if event.keyCode == 53 && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
-                stopRecording()
+                self.stopRecording()
                 return nil
             }
             let captured = Self.binding(from: event)
-            hotkey = captured
-            stopRecording()
+            onCapture(captured)
+            self.stopRecording()
             return nil
         }
     }
 
-    private func stopRecording() {
+    func stopRecording() {
         isRecording = false
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
@@ -127,5 +97,49 @@ struct HotkeyRecorderView: View {
             }
             return "Key(\(keyCode))"
         }
+    }
+}
+
+struct HotkeyRecorderView: View {
+    @Binding var hotkey: HotkeyBinding?
+    let model: HotkeyRecorderModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button {
+                if model.isRecording {
+                    model.stopRecording()
+                } else {
+                    model.startRecording { captured in
+                        hotkey = captured
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: model.isRecording ? "record.circle" : "keyboard")
+                        .foregroundStyle(model.isRecording ? .red : .secondary)
+                    Text(buttonLabel)
+                        .monospacedDigit()
+                }
+                .frame(minWidth: 160)
+            }
+            .buttonStyle(.bordered)
+
+            if hotkey != nil && !model.isRecording {
+                Button("Clear") {
+                    hotkey = nil
+                }
+            }
+        }
+        .onDisappear {
+            model.stopRecording()
+        }
+    }
+
+    private var buttonLabel: String {
+        if model.isRecording {
+            return "Press Shortcut (Esc cancels)"
+        }
+        return hotkey?.displayString ?? "Record Shortcut..."
     }
 }

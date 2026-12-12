@@ -30,6 +30,7 @@ final class AppController {
     var permissions = PermissionsManager.currentStatus()
     var multitouchStarted = false
     var eventTapStarted = false
+    var promptedInputMonitoringSettings = false
     var visualizerSnapshot = VisualizerSnapshot(touches: [], visualState: .idle, activeEdge: nil)
 
     init() {

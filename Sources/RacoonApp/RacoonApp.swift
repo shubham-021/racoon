@@ -24,7 +24,7 @@ final class RacoonAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct RacoonApp: App {
     @NSApplicationDelegateAdaptor(RacoonAppDelegate.self) private var appDelegate
-    @State private var appController = AppController.shared
+    private let appController = AppController.shared
 
     private static let activeMenuBarImage: NSImage? = makeMenuBarNSImage(alpha: 1.0)
     private static let pausedMenuBarImage: NSImage? = makeMenuBarNSImage(alpha: 0.45)

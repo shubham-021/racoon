@@ -1,28 +1,56 @@
 import AppKit
+import Observation
 import RacoonCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct SettingsView: View {
-    @Bindable var settings: AppSettingsStore
-    let appController: AppController
-    let onSaveAndDone: () -> Void
-
-    @State private var selectedEdge: EdgeSide = .right
-    @State private var selectedCorner: TrackpadCorner = .bottomRight
-    @State private var selectedTab: SettingsTab = .edges
-    @State private var availableShortcuts: [String] = []
-    @State private var testStatusMessage: String?
-    @State private var testSucceeded: Bool?
-    @State private var isTestingAction = false
-
-    private let testExecutor = CornerActionExecutor()
-
+@MainActor
+@Observable
+final class SettingsViewModel {
     enum SettingsTab: String, CaseIterable {
         case edges = "Edge Sliders"
         case corners = "Corner Clicks"
         case general = "Safety & General"
     }
+
+    var selectedEdge: EdgeSide = .right
+    var selectedCorner: TrackpadCorner = .bottomRight
+    var selectedTab: SettingsTab = .edges
+    var availableShortcuts: [String] = []
+    var testStatusMessage: String?
+    var testSucceeded: Bool?
+    var isTestingAction = false
+    let hotkeyRecorder = HotkeyRecorderModel()
+
+    @ObservationIgnored private let testExecutor = CornerActionExecutor()
+
+    func clearCornerTestStatus() {
+        testStatusMessage = nil
+        testSucceeded = nil
+    }
+
+    func loadShortcutsIfNeeded() async {
+        guard availableShortcuts.isEmpty else { return }
+        availableShortcuts = await CornerActionExecutor.listAppleShortcuts()
+    }
+
+    func runCornerTest(_ binding: CornerBinding) {
+        isTestingAction = true
+        clearCornerTestStatus()
+        Task {
+            let result = await testExecutor.testExecute(binding)
+            testSucceeded = result.succeeded
+            testStatusMessage = result.message
+            isTestingAction = false
+        }
+    }
+}
+
+struct SettingsView: View {
+    @Bindable var settings: AppSettingsStore
+    let appController: AppController
+    @Bindable var viewModel: SettingsViewModel
+    let onSaveAndDone: () -> Void
 
     var body: some View {
         VStack(spacing: 16) {
@@ -42,8 +70,8 @@ struct SettingsView: View {
 
                 Spacer()
 
-                Picker("", selection: $selectedTab) {
-                    ForEach(SettingsTab.allCases, id: \.self) { tab in
+                Picker("", selection: $viewModel.selectedTab) {
+                    ForEach(SettingsViewModel.SettingsTab.allCases, id: \.self) { tab in
                         Text(tab.rawValue).tag(tab)
                     }
                 }
@@ -51,7 +79,7 @@ struct SettingsView: View {
                 .frame(maxWidth: 300)
             }
 
-            switch selectedTab {
+            switch viewModel.selectedTab {
             case .edges:
                 edgesTab
             case .corners:
@@ -93,18 +121,18 @@ struct SettingsView: View {
                 configuration: settings.configuration,
                 snapshot: appController.visualizerSnapshot,
                 mode: .edges,
-                selectedEdge: $selectedEdge,
-                selectedCorner: $selectedCorner
+                selectedEdge: $viewModel.selectedEdge,
+                selectedCorner: $viewModel.selectedCorner
             )
 
-            Picker("Edge", selection: $selectedEdge) {
+            Picker("Edge", selection: $viewModel.selectedEdge) {
                 ForEach(EdgeSide.allCases) { side in
                     Text(side.displayName).tag(side)
                 }
             }
             .pickerStyle(.segmented)
 
-            edgeEditorForm(for: selectedEdge)
+            edgeEditorForm(for: viewModel.selectedEdge)
         }
     }
 
@@ -114,22 +142,22 @@ struct SettingsView: View {
                 configuration: settings.configuration,
                 snapshot: appController.visualizerSnapshot,
                 mode: .corners,
-                selectedEdge: $selectedEdge,
-                selectedCorner: $selectedCorner
+                selectedEdge: $viewModel.selectedEdge,
+                selectedCorner: $viewModel.selectedCorner
             )
 
-            Picker("Corner", selection: $selectedCorner) {
+            Picker("Corner", selection: $viewModel.selectedCorner) {
                 ForEach(TrackpadCorner.allCases) { corner in
                     Text(corner.displayName).tag(corner)
                 }
             }
             .pickerStyle(.segmented)
-            .onChange(of: selectedCorner) { _, _ in
-                testStatusMessage = nil
-                testSucceeded = nil
+            .onChange(of: viewModel.selectedCorner) { _, _ in
+                viewModel.clearCornerTestStatus()
+                viewModel.hotkeyRecorder.stopRecording()
             }
 
-            cornerEditorForm(for: selectedCorner)
+            cornerEditorForm(for: viewModel.selectedCorner)
         }
     }
 
@@ -196,8 +224,8 @@ struct SettingsView: View {
                 }
             }
             .onChange(of: current.actionKind) { _, _ in
-                testStatusMessage = nil
-                testSucceeded = nil
+                viewModel.clearCornerTestStatus()
+                viewModel.hotkeyRecorder.stopRecording()
             }
 
             if current.isEnabled && current.actionKind != .none {
@@ -215,20 +243,20 @@ struct SettingsView: View {
 
                 HStack {
                     Button {
-                        runCornerTest(current)
+                        viewModel.runCornerTest(current)
                     } label: {
-                        if isTestingAction {
+                        if viewModel.isTestingAction {
                             Text("Running...")
                         } else {
                             Label("Test Action", systemImage: "play.fill")
                         }
                     }
-                    .disabled(!current.isActive || isTestingAction)
+                    .disabled(!current.isActive || viewModel.isTestingAction)
 
-                    if let testStatusMessage {
+                    if let testStatusMessage = viewModel.testStatusMessage {
                         Text(testStatusMessage)
                             .font(.caption)
-                            .foregroundStyle((testSucceeded ?? true) ? .green : .red)
+                            .foregroundStyle((viewModel.testSucceeded ?? true) ? .green : .red)
                             .lineLimit(2)
                     } else {
                         Spacer()
@@ -241,9 +269,7 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .task {
-            if availableShortcuts.isEmpty {
-                availableShortcuts = await CornerActionExecutor.listAppleShortcuts()
-            }
+            await viewModel.loadShortcutsIfNeeded()
         }
     }
 
@@ -312,9 +338,9 @@ struct SettingsView: View {
         case .runShortcut:
             HStack {
                 TextField("Apple Shortcut name", text: binding.shortcutName)
-                if !availableShortcuts.isEmpty {
+                if !viewModel.availableShortcuts.isEmpty {
                     Menu("Pick") {
-                        ForEach(availableShortcuts, id: \.self) { name in
+                        ForEach(viewModel.availableShortcuts, id: \.self) { name in
                             Button(name) {
                                 binding.shortcutName.wrappedValue = name
                             }
@@ -327,7 +353,7 @@ struct SettingsView: View {
             HStack {
                 Text("Shortcut")
                 Spacer()
-                HotkeyRecorderView(hotkey: binding.hotkey)
+                HotkeyRecorderView(hotkey: binding.hotkey, model: viewModel.hotkeyRecorder)
             }
 
         case .toggleMute, .playPauseMedia, .missionControl, .sleepDisplay:
@@ -348,18 +374,6 @@ struct SettingsView: View {
             panel.message = "Choose a script or file."
         }
         return panel.runModal() == .OK ? panel.url?.path : nil
-    }
-
-    private func runCornerTest(_ binding: CornerBinding) {
-        isTestingAction = true
-        testStatusMessage = nil
-        testSucceeded = nil
-        Task {
-            let result = await testExecutor.testExecute(binding)
-            testSucceeded = result.succeeded
-            testStatusMessage = result.message
-            isTestingAction = false
-        }
     }
 
     private var generalTab: some View {
